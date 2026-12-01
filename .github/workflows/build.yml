@@ -1,3 +1,4 @@
+
 name: Build AURÉ APK (release)
 
 on:
@@ -5,30 +6,54 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: aure-release-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
       - name: Locate Flutter project (pubspec.yaml)
         run: |
-          P=$(find . -maxdepth 4 -name pubspec.yaml -not -path './.git/*' -not -path '*/.dart_tool/*' | head -n1)
+          P=$(find . -maxdepth 4 -name pubspec.yaml \
+            -not -path './.git/*' \
+            -not -path '*/.dart_tool/*' | head -n1)
+
           if [ -z "$P" ]; then
-            echo "pubspec.yaml tidak ditemukan di repo. Isi repo:"; ls -la; exit 1
+            echo "pubspec.yaml tidak ditemukan"
+            ls -la
+            exit 1
           fi
+
           DIR=$(dirname "$P")
           echo "Project dir: $DIR"
           ls -la "$DIR"
-          if [ ! -d "$DIR/android" ]; then echo "Folder android/ tidak ada di $DIR"; exit 1; fi
+
+          if [ ! -d "$DIR/android" ]; then
+            echo "Folder android/ tidak ditemukan"
+            exit 1
+          fi
+
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: subosito/flutter-action@v2
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
@@ -43,27 +68,56 @@ jobs:
         run: |
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > app/aure-release.jks
+
             printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=aure-release.jks\n' \
               "$KS_PASS" "$KEY_PASS" "$KEY_ALIAS_IN" > key.properties
           else
-            keytool -genkeypair -v -keystore app/aure-release.jks -storepass aure1234 -keypass aure1234 \
-              -alias aure -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AURE, O=AURE, C=ID"
+            keytool -genkeypair -v \
+              -keystore app/aure-release.jks \
+              -storepass aure1234 \
+              -keypass aure1234 \
+              -alias aure \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=AURE, O=AURE, C=ID"
+
             printf 'storePassword=aure1234\nkeyPassword=aure1234\nkeyAlias=aure\nstoreFile=aure-release.jks\n' > key.properties
           fi
 
-      - name: flutter pub get
+      - name: Flutter pub get
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      - name: flutter analyze
+      - name: Flutter analyze
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: flutter build apk --release
+      - name: Build release APK (retry on network errors)
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter build apk --release
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt of 3"
 
-      - uses: actions/upload-artifact@v4
+            if flutter build apk --release; then
+              echo "APK build successful"
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              WAIT=$((attempt * 60))
+              echo "Build failed. Retrying in ${WAIT} seconds..."
+              sleep "$WAIT"
+            fi
+          done
+
+          echo "APK build failed after 3 attempts"
+          exit 1
+
+      - name: Upload AURÉ APK
+        uses: actions/upload-artifact@v4
         with:
           name: AURE-release-apk
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
