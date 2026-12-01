@@ -1,0 +1,50 @@
+
+name: Build AURE APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept licenses and install NDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "ndk;29.0.13113456"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Install dependencies
+        working-directory: hivefy-main
+        run: flutter pub get
+
+      - name: Build Release APK
+        working-directory: hivefy-main
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AURE-Release-APK
+          path: hivefy-main/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
