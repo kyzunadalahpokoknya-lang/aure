@@ -1,60 +1,46 @@
-
-name: Build AURE APK
+name: Build AURÉ APK (release)
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main, master]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Accept licenses and install Android NDK
-        shell: bash
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager tidak ditemukan"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platform-tools" "ndk;29.0.13113456"
-
-      - name: Setup Flutter 3.38.0
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.38.0'
+          channel: stable
           cache: true
 
-      - name: Check Flutter version
-        run: flutter --version
+      - name: Prepare release signing
+        working-directory: android
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/aure-release.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=aure-release.jks\n' \
+              "${{ secrets.KEYSTORE_PASSWORD }}" "${{ secrets.KEY_PASSWORD }}" "${{ secrets.KEY_ALIAS }}" > key.properties
+          else
+            # No secrets configured: throw-away keystore so the *release* build still works
+            # (the signature will differ on every build).
+            keytool -genkeypair -v -keystore app/aure-release.jks -storepass aure1234 -keypass aure1234 \
+              -alias aure -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AURE, O=AURE, C=ID"
+            printf 'storePassword=aure1234\nkeyPassword=aure1234\nkeyAlias=aure\nstoreFile=aure-release.jks\n' > key.properties
+          fi
 
-      - name: Install dependencies
-        working-directory: hivefy-main
-        run: flutter pub get
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter build apk --release
 
-      - name: Build AURE Release APK
-        working-directory: hivefy-main
-        run: flutter build apk --release
-
-      - name: Upload AURE APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: AURE-Release-APK
-          path: hivefy-main/build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: error
-          retention-days: 7
+          name: AURE-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
