@@ -15,9 +15,7 @@ import '../../services/jiosaavn.dart';
 import '../../services/offlinemanager.dart';
 import '../../services/sleeptimer.dart';
 import '../../shared/constants.dart';
-import '../../shared/player.dart';
 import '../../utils/format.dart';
-import '../../utils/theme.dart';
 
 class SongsViewer extends ConsumerStatefulWidget {
   final bool showLikedSongs;
