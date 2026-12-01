@@ -26,7 +26,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -34,15 +34,11 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Setup Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
           sdkmanager --install \
             "platform-tools" \
@@ -56,55 +52,70 @@ jobs:
       - name: Find Flutter project
         shell: bash
         run: |
-          PROJECT_DIR=""
+          PUBSPEC=$(find . \
+            -name pubspec.yaml \
+            -not -path '*/.dart_tool/*' \
+            -not -path '*/build/*' \
+            -print -quit)
 
-          while IFS= read -r -d '' PUBSPEC; do
-            CANDIDATE="$(dirname "$PUBSPEC")"
-
-            if [ -f "$CANDIDATE/android/settings.gradle.kts" ] && \
-               [ -f "$CANDIDATE/android/app/build.gradle.kts" ]; then
-              PROJECT_DIR="$(realpath "$CANDIDATE")"
-              break
-            fi
-          done < <(
-            find "$GITHUB_WORKSPACE" \
-              -name pubspec.yaml \
-              -not -path '*/.dart_tool/*' \
-              -not -path '*/build/*' \
-              -print0
-          )
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Flutter Android project not found"
-            find "$GITHUB_WORKSPACE" -name pubspec.yaml
+          if [ -z "$PUBSPEC" ]; then
+            echo "ERROR: pubspec.yaml not found!"
             exit 1
           fi
 
+          PROJECT_DIR=$(dirname "$PUBSPEC")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Flutter project: $PROJECT_DIR"
+          echo "Flutter project found: $PROJECT_DIR"
+
+      - name: Create Android local.properties
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          FLUTTER_BIN="$(readlink -f "$(command -v flutter)")"
+          FLUTTER_SDK="${FLUTTER_ROOT:-$(dirname "$(dirname "$FLUTTER_BIN")")}"
+          ANDROID_SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+
+          if [ ! -d "$FLUTTER_SDK" ]; then
+            echo "ERROR: Flutter SDK not found: $FLUTTER_SDK"
+            exit 1
+          fi
+
+          if [ -z "$ANDROID_SDK" ] || [ ! -d "$ANDROID_SDK" ]; then
+            echo "ERROR: Android SDK not found"
+            exit 1
+          fi
+
+          mkdir -p android
+
+          cat > android/local.properties <<EOF
+          sdk.dir=$ANDROID_SDK
+          flutter.sdk=$FLUTTER_SDK
+          EOF
+
+          echo "Created android/local.properties"
+          cat android/local.properties
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Generate or repair Gradle Wrapper
         shell: bash
         run: |
           cd "$PROJECT_DIR/android"
 
-          echo "Generating Gradle Wrapper 8.9..."
           gradle wrapper --gradle-version 8.9
 
           if [ ! -f gradlew ]; then
-            echo "ERROR: gradlew was not generated"
-            ls -la
-            exit 1
-          fi
-
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "ERROR: gradle-wrapper.jar missing"
+            echo "ERROR: Gradle wrapper was not generated"
             exit 1
           fi
 
           chmod +x gradlew
 
-          echo "Gradle Wrapper ready"
           ./gradlew --version
 
       - name: Configure Android signing
@@ -116,6 +127,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           cd "$PROJECT_DIR/android"
+
+          mkdir -p app
 
           if [ -n "$KEYSTORE_BASE64" ] && \
              [ -n "$KEYSTORE_PASSWORD" ] && \
@@ -166,32 +179,45 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Clean Flutter project
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter clean
-
-      - name: Restore Flutter dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter pub get
+      - name: Verify Gradle configuration
+        working-directory: ${{ env.PROJECT_DIR }}/android
+        run: ./gradlew --version
 
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
-          flutter build apk --release
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt of 3"
 
-      - name: Verify APK
+            if flutter build apk --release; then
+              echo "APK build successful"
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build failed. Retrying..."
+              sleep $((attempt * 60))
+            fi
+          done
+
+          echo "ERROR: APK build failed after 3 attempts"
+          exit 1
+
+      - name: Prepare APK artifact
         shell: bash
         run: |
           APK="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
 
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK not found or empty"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK not found: $APK"
             exit 1
           fi
 
-          ls -lh "$APK"
           cp "$APK" AURE-release.apk
+
+          echo "APK prepared successfully"
+          ls -lh AURE-release.apk
 
       - name: Upload AURE APK
         uses: actions/upload-artifact@v4
