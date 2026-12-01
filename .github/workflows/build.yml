@@ -190,7 +190,8 @@ jobs:
           for attempt in 1 2 3; do
             echo "Build attempt $attempt of 3"
 
-            if flutter build apk --release; then
+            if flutter build apk --release \
+              --android-skip-build-dependency-validation; then
               echo "APK build successful"
               exit 0
             fi
