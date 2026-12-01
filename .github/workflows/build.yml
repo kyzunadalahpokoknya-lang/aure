@@ -26,13 +26,18 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -51,21 +56,56 @@ jobs:
       - name: Find Flutter project
         shell: bash
         run: |
-          PUBSPEC=$(find . \
-            -name pubspec.yaml \
-            -not -path '*/.dart_tool/*' \
-            -not -path '*/build/*' \
-            -print -quit)
+          PROJECT_DIR=""
 
-          if [ -z "$PUBSPEC" ]; then
-            echo "pubspec.yaml not found!"
+          while IFS= read -r -d '' PUBSPEC; do
+            CANDIDATE="$(dirname "$PUBSPEC")"
+
+            if [ -f "$CANDIDATE/android/settings.gradle.kts" ] && \
+               [ -f "$CANDIDATE/android/app/build.gradle.kts" ]; then
+              PROJECT_DIR="$(realpath "$CANDIDATE")"
+              break
+            fi
+          done < <(
+            find "$GITHUB_WORKSPACE" \
+              -name pubspec.yaml \
+              -not -path '*/.dart_tool/*' \
+              -not -path '*/build/*' \
+              -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Flutter Android project not found"
+            find "$GITHUB_WORKSPACE" -name pubspec.yaml
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PUBSPEC")
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Flutter project found: $PROJECT_DIR"
+          echo "Flutter project: $PROJECT_DIR"
+
+      - name: Generate or repair Gradle Wrapper
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR/android"
+
+          echo "Generating Gradle Wrapper 8.9..."
+          gradle wrapper --gradle-version 8.9
+
+          if [ ! -f gradlew ]; then
+            echo "ERROR: gradlew was not generated"
+            ls -la
+            exit 1
+          fi
+
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "ERROR: gradle-wrapper.jar missing"
+            exit 1
+          fi
+
+          chmod +x gradlew
+
+          echo "Gradle Wrapper ready"
+          ./gradlew --version
 
       - name: Configure Android signing
         shell: bash
@@ -126,39 +166,31 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Verify Gradle configuration
-        working-directory: ${{ env.PROJECT_DIR }}/android
-        run: ./gradlew --version
+      - name: Clean Flutter project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter clean
+
+      - name: Restore Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
 
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
-          for attempt in 1 2 3; do
-            echo "Build attempt $attempt of 3"
+          flutter build apk --release
 
-            if flutter build apk --release; then
-              exit 0
-            fi
-
-            if [ "$attempt" -lt 3 ]; then
-              echo "Build failed. Retrying..."
-              sleep $((attempt * 60))
-            fi
-          done
-
-          echo "APK build failed after 3 attempts"
-          exit 1
-
-      - name: Prepare APK artifact
+      - name: Verify APK
+        shell: bash
         run: |
           APK="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
 
-          if [ ! -f "$APK" ]; then
-            echo "APK not found: $APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK not found or empty"
             exit 1
           fi
 
+          ls -lh "$APK"
           cp "$APK" AURE-release.apk
 
       - name: Upload AURE APK
