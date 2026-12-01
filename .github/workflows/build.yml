@@ -32,16 +32,15 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --licenses || true
-
           "$SDKMANAGER" --install "platform-tools" "ndk;29.0.13113456"
 
-      - name: Setup Flutter
+      - name: Setup Flutter 3.38.0
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.38.0'
           cache: true
 
-      - name: Flutter version
+      - name: Check Flutter version
         run: flutter --version
 
       - name: Install dependencies
